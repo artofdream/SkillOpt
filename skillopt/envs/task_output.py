@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+from typing import TextIO
 
 _SAFE_TASK_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
@@ -52,3 +54,38 @@ def confined_legacy_task_output_dir(out_root: str, task_id: str) -> str:
     ) != os.path.realpath(predictions):
         raise ValueError(f"legacy task output escapes predictions: {destination!r}")
     return destination
+
+
+def resume_batch(
+    items: list[dict], results_path: str, *, encoding: str | None = None
+) -> tuple[list[dict], list[dict]]:
+    """Return saved results for the requested tasks and items still to run."""
+    if not os.path.exists(results_path):
+        return [], items
+    requested = {str(item["id"]) for item in items}
+    existing: list[dict] = []
+    done_ids: set[str] = set()
+    with open(results_path, encoding=encoding) as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+                task_id = str(row["id"])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                continue
+            if task_id in requested:
+                existing.append(row)
+                done_ids.add(task_id)
+    return existing, [item for item in items if str(item["id"]) not in done_ids]
+
+
+def open_results_for_append(results_path: str, *, encoding: str | None = None) -> TextIO:
+    """Open a results file for appending, first ending a last row that has no newline."""
+    unterminated = False
+    if os.path.exists(results_path) and os.path.getsize(results_path) > 0:
+        with open(results_path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            unterminated = f.read(1) != b"\n"
+    outf = open(results_path, "a", encoding=encoding)
+    if unterminated:
+        outf.write("\n")
+    return outf

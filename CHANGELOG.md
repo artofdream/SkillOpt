@@ -7,6 +7,11 @@ All notable changes to SkillOpt are documented here. This project adheres to
 ## [Unreleased]
 
 ### Added
+- **Weighted selection objectives** can combine task quality, cost, turns and
+  other measured metrics. Default selection stays unchanged unless you configure
+  `evaluation.gate_metric: named` and `evaluation.objective`. With a named
+  objective, each new skill-aware annotation (an empty appendix marker or
+  a notes flush) costs an extra selection rollout unless already cached.
 - **Slow-update / meta-skill input budget and parse retries** (both off by
   default). `optimizer.longitudinal_traj_char_budget` caps the total characters of
   the trajectories in the longitudinal comparison: short trajectories stay whole and
@@ -125,6 +130,10 @@ All notable changes to SkillOpt are documented here. This project adheres to
   (thanks @AKhozya, #131).
 
 ### Changed
+- SkillOpt-Sleep task exports include a `context_by_session` map for review.
+  Repeated tasks keep excerpts from the first eight distinct sessions with
+  context. Later sessions still contribute source IDs and outcomes. Replay
+  continues to use the first task's context.
 - **SkillOpt-Sleep legacy adoption confinement**: `adopt` now derives allowed
   destinations from the caller (`invoked_project`, `skill_search_roots(cfg)`,
   and explicit `target_skill_path`), treating manifest values as a consistency
@@ -152,8 +161,59 @@ All notable changes to SkillOpt are documented here. This project adheres to
   normalized name also keys the harvest checkpoint and the tasks document, so
   `"Codex"` no longer reads a different checkpoint than `"codex"`. A non-string
   value is rejected with a clear error.
+- The contributing guide now asks that a new option, when off, leave
+  everything the model sees, the rollout sequence, scores, gate decisions,
+  selected skills and every file the run writes (including JSON key order)
+  byte-identical to `main`. Only the effective-config snapshot may carry a
+  documented new key at its off default.
+- The contributing guide now asks for an issue before a PR that changes
+  evaluation, gating, selection, caching, concurrency or prompts, or adds more
+  than about 400 lines under `skillopt/engine`, `skillopt/evaluation` or
+  `skillopt/envs`. Performance claims need exact commands, raw per-run numbers
+  and evidence that accuracy and saved artifacts are unchanged.
 
 ### Fixed
+- SkillOpt's core Codex `codex_exec` target and optimizer CLI calls no longer
+  wait for plugin/MCP descendants that inherit stdout or stderr. The main
+  `codex exec` process can exit after writing its last message while a descendant
+  still holds a pipe open; pipe capture then blocked every successful rollout
+  until the task timeout. Those calls now capture output through temporary
+  files, normalize line endings like text-mode pipes, and retain timeout
+  diagnostics with the original budget. The standalone SkillOpt-Sleep Codex
+  backend is outside this change.
+- `optimizer.skill_aware_gate_appendix` in a structured config, or passed with
+  `--cfg-options`, now takes effect. It was silently ignored, so those runs used
+  the default (`true`). With `false`, skill-aware notes are applied after the
+  gate, so gate decisions can differ from earlier runs of the same config. The
+  flat key already worked and is unchanged (#556).
+- A resumed SkillOpt-Sleep sweep keeps the next result when the last line of the
+  results file has no newline or was cut off. The two rows used to run together
+  and both were dropped (#617).
+- **LiveMathematicianBench answers that start with the word "A"**: an answer such as
+  `A finite group ...` or `A contradiction, so the answer is B` was scored as choice A.
+  A bare `A` or `I` is now read as a label only when the rest of the answer fits one,
+  and an answer that names two choices (`A or B`, `B / C`) is no longer scored as the
+  first (#608). An unmarked `A` or `I` followed by other text (`A $2$` when the choice is
+  `2`) is no longer read as a label either, nor is a lowercase one (`a is prime`).
+  Reproducibility: scores can only stay the same or go down relative to earlier runs.
+- **SkillOpt-Sleep Copilot CLI harvest no longer skips recent sessions.**
+  `--source copilot_cli` compared the date of the stored local-time cutoff with
+  the date of the UTC session timestamps, so east of UTC a session that ended
+  after the last harvest could be skipped for good. Both are now compared as
+  instants, as the other harvesters do.
+- SpreadsheetBench codegen no longer loses a script when the reply first
+  mentions a "```python``` block" in its text. The closing backticks of the
+  mention were read as an opening fence, so the text before the real block was
+  returned instead. An unclosed Python block after a shell block is now used
+  too, empty blocks are skipped, and `python3` is accepted as a Python label.
+  Reproducibility: scores can change only for replies with one of these
+  patterns, almost always upward. The one case that can go either way is a
+  `python3` block followed by a `python` block, where the first is now used.
+- Semantic density counts leading words that span several tokens, such as
+  `DO NOT`, `MUST-NOT` or `必须`; before, they never matched. Runs with
+  `use_semantic_density: true` and such words in a custom
+  `evaluation.leading_words` list can gate differently. The default list is
+  unchanged (thanks @alibb007).
 - Chat backends that use the Responses API now send multimodal user content
   as input parts. Text parts become `input_text` and image parts become
   `input_image`, instead of the Python repr of the parts list.
@@ -180,6 +240,24 @@ All notable changes to SkillOpt are documented here. This project adheres to
   configured `val_fraction` and `test_fraction`. It used the default
   validation fraction and held out no test slice whatever the config said.
   An out-of-range fraction is now an error on this path too.
+- Appendix notes in a second appendix block are kept.
+  `extract_appendix_notes` read only the first `<!-- APPENDIX_START -->` /
+  `<!-- APPENDIX_END -->` pair, but `append_to_appendix_field` removes every
+  pair and writes one block back, so the notes in any later block were dropped
+  on the next append. Notes are now read from every block, and the merged
+  result is deduplicated as before.
+- The semantic density of a skill is no longer inflated when the skill is written
+  mostly in Chinese, Japanese or Korean. The denominator counted only ASCII words,
+  so one English keyword such as `MUST` made such a skill's density about five times
+  that of an equivalent English skill. Each CJK, kana or hangul character now counts
+  as one word (thanks @Shizoqua).
+- SkillOpt-Sleep recall and target-skill filtering work for Chinese, Japanese
+  and Korean text. Recall dropped such text and mining kept an unspaced sentence
+  as one token, so related tasks never matched. CJK runs are now split into
+  character bigrams. Text without CJK is tokenized as before. A CJK phrase added
+  through `SKILLOPT_SLEEP_NEG_FEEDBACK` / `SKILLOPT_SLEEP_POS_FEEDBACK` now also
+  matches inside a sentence; the built-in phrases stay English-only (#560,
+  thanks @royalskynet).
 - Replaying a reviewed tasks file with `skillopt-sleep run --tasks-file` now
   preserves the transcript harvest cursor so the next harvest can still read
   sessions that arrived before the replay.
@@ -197,6 +275,19 @@ All notable changes to SkillOpt are documented here. This project adheres to
   400 or 401, after one call instead of retrying it five times with backoff.
   Timeouts, rate limits (408 and 429), server errors (5xx) and connection failures
   are still retried (thanks @Shizoqua).
+- OfficeQA keeps the sign and the scale of an amount when it scores an answer.
+  Financial tables write a negative as `(1,234)`; the brackets were dropped as
+  punctuation, so it matched `1,234` and missed `-1,234`. An answer that is one
+  bracketed amount now counts as negative, except a bare year such as `(2019)`
+  and zero. `$5.2 billion` also no longer matches `$5.2 million`, and in a list
+  each amount is held to its own scale: `[1 million, 2 billion]` no longer matches
+  `[1 million, 2 million]`. A scale written on one side only still matches.
+  OfficeQA scores can move both ways relative to earlier runs: up when a bracketed
+  amount meets a signed gold (`(1,234)` vs `-1,234`); down when it meets an unsigned
+  gold (`(1,234)` vs `1,234`, `(5)` vs `5`, bracketed years outside 1900–2099); and
+  down when the two sides name different scales (`$5.2 billion` vs `$5.2 million`:
+  EM 1→0, F1 1→0.5). Results from before and after this change are not directly
+  comparable.
 - OfficeQA matches a negative number written with a Unicode minus sign
   (U+2212) against its hyphen-minus form. PDF-extracted tables often write
   `−5.2` with U+2212, which normalized differently from the gold `-5.2`, so a
@@ -333,6 +424,14 @@ All notable changes to SkillOpt are documented here. This project adheres to
   batch runners now delete those files for each pending task. Folders that
   are links, or that a finished task also uses, are left alone, and a file
   that can't be removed fails only its task (#539).
+- SpreadsheetBench removes `INPUT_PATH` and `OUTPUT_PATH` assignments from
+  generated code without breaking its syntax. The old line-based stripping left
+  fragments of multi-line assignments and emptied blocks that held only such an
+  assignment, so valid solutions failed with a SyntaxError. If the rewrite
+  fails or its result does not compile, the old line filter is tried first,
+  and the code runs unchanged only if that result does not compile either.
+  Reproducibility note: solutions that the old stripping broke now run, so
+  scores can rise relative to earlier runs (#606).
 - ALFWorld executes the action that the rollout records. The projection took
   the first `<action>` and the first `</action>` separately, so a `</action>`
   mentioned in the reasoning sent an empty action to the environment while the
@@ -358,6 +457,11 @@ All notable changes to SkillOpt are documented here. This project adheres to
   the Codex backend uses, and the harvester drops a single-turn session only
   when its prompt starts with it. This covers custom prompt templates, and a
   user session that quotes an engine prompt is kept (#310).
+- The first SkillOpt-Sleep `adopt` works if the user has no personal skills
+  directory yet. The default skill was refused as "outside the allowed skill
+  roots", because only existing directories were allowed. With `--auto-adopt`,
+  every night failed before its state was saved, so the next one processed the
+  same sessions again (#594).
 - The nightly cron job from `skillopt-sleep schedule` now runs with the `PATH`
   it was scheduled from, unless that `PATH` is too long for the cron entry
   (`schedule` then says so). Under cron's `PATH=/usr/bin:/bin` a Claude CLI
@@ -370,6 +474,10 @@ All notable changes to SkillOpt are documented here. This project adheres to
   entry matched the project, for example one scheduled under a symlinked path
   to the same directory, so the nightly job (with `--auto-adopt`, if set) kept
   running. The Windows branch already reported this as a failure (#526).
+- `skillopt-sleep schedule` and `unschedule --all` keep the other cron jobs when
+  the crontab is not valid UTF-8, for example when it has a comment in Latin-1.
+  Such a crontab was treated as empty, so every other job was deleted while the
+  command reported success (#590).
 - `insert_after` with a target that ends in a newline now inserts right
   after that line instead of after the next one, which could file the new
   text under the following heading or inside a protected region (#407).
@@ -421,6 +529,10 @@ All notable changes to SkillOpt are documented here. This project adheres to
   and end times are unchanged. A prompt with no reply gets an empty assistant
   record instead of `[no reply recorded]`, which the miner took as the
   agent's answer (#545).
+- SkillOpt-Sleep's commands and its Copilot and Devin MCP servers use UTF-8 for
+  pipes on Windows. `status` and `harvest` crashed on characters outside the
+  ANSI code page, such as the `→` in the report, the Devin harvest always
+  failed, and non-ASCII arguments were garbled (#600).
 - The `claude_code_exec` target treats a non-zero `claude -p` exit as a failed
   call. In text mode the CLI prints an error result such as `API Error: 529 ...`
   or `Execution error` to stdout and exits 1, and that text was returned as the
@@ -446,6 +558,29 @@ All notable changes to SkillOpt are documented here. This project adheres to
   be joined are now rolled out one by one, each into its own folder because
   ALFWorld resumes from an existing `results.jsonl`. Anything that could be
   joined before still runs as one rollout (#466).
+- `get_split_items` (used by `skillopt-eval --split` and the trainer) now
+  raises an error for an unknown or unavailable split name instead of silently
+  evaluating the validation split. Valid split names and their aliases are
+  unchanged. An `eval_summary.json` written earlier with a misspelled split
+  holds validation scores; rerun it with the intended split (#602).
+- SpreadsheetBench resume runs the tasks missing from `results.jsonl` instead
+  of returning the partial file as the whole batch. Reproducibility: a resumed
+  batch whose saved results covered only part of it now scores every requested
+  task, so its score can go up or down. Fresh runs and complete caches are
+  unchanged (#603).
+- Resumed SearchQA, DocVQA, OfficeQA and LiveMathematicianBench batches return
+  saved rows only for the requested task IDs. Rows for other tasks stay on disk
+  but are no longer scored. Reproducibility: a resume into a directory whose
+  `results.jsonl` also holds other tasks' rows (for example `skillopt-eval`
+  reusing one `--out_root` for several splits) can now score higher or lower.
+  Fresh runs and ordinary trainer resumes are unchanged (#604).
+- The LiveMathematicianBench loader normalizes choice labels with the
+  evaluator's `normalize_label`. Wrapped labels such as `(B)`, `[B]` and
+  `**B**` now keep the correct answer through choice shuffling, and a missing
+  correct choice is inserted in label order. Plain `A`–`Z` labels load exactly
+  as before. Reproducibility: scores change only for datasets with wrapped
+  labels, or with punctuated labels whose correct choice had to be inserted.
+  An item with two different texts under one label now fails to load (#605).
 - `openai_chat` targets that use the Responses API (`gpt-5.4-pro`, the
   `*-codex` models, `codex-mini`) return tool calls as objects, like Chat
   Completions. They were plain dicts, so OfficeQA's tool loop failed with
@@ -481,10 +616,24 @@ All notable changes to SkillOpt are documented here. This project adheres to
   run showed up as its `skills/` and `steps/` folders with no score. It now
   lists each run with its benchmark, best selection score and step count, from
   `config.json`, `summary.json` and `history.json` (#492).
+- The WebUI launch check resolves the config the same way `scripts/train.py`
+  does. It ignored `model.backend`, so a config that picks `claude`, `codex`,
+  `copilot` or `openai_compatible` that way was refused for a missing Azure
+  endpoint that training never uses. With a target-only backend such as `qwen`
+  or `claude_code_exec`, it now asks for an Azure endpoint for the optimizer
+  only. For a Qwen target it then checks the server at the URL training uses.
+  A role backend training would reject, such as `target_backend: codex`, is
+  now reported before launch (#575).
+- The WebUI and the research MCP server read the training output as UTF-8. On
+  Windows with a Chinese, Japanese or Korean code page, the WebUI stopped
+  reading at the first `—` or `→`, and the training hung (#598).
 - Surface Claude CLI spawn failures instead of silently turning them into zero
   scores (thanks @Phoenix0531-sudo, #126).
 - Improve Claude CLI behavior on Windows, including `.cmd` resolution and
   long-prompt handling (thanks @codeL1985, #98).
+- All CLI backends exchange UTF-8 with their CLI on Windows. Some calls used the ANSI
+  code page, so replies were garbled and could be staged as the new skill, and a
+  prompt with a character outside the code page never reached the CLI (#596).
 - Preserve the scheduler's established annealing contract while expanding its
   endpoint and sequence coverage (thanks @nankingjing, #123; follow-up #133).
 - Stop SearchQA `sub_em` from scoring an empty or article-only answer as a
@@ -552,6 +701,11 @@ All notable changes to SkillOpt are documented here. This project adheres to
   (`SessionDigest.feedback_by_turn`), and a task whose last negative turn is
   followed by approval is mined as `success`. Harvesters that do not record
   turn order keep the old rule (thanks @Vidwaansinghania).
+- Resuming a SearchQA, DocVQA, OfficeQA or LiveMathematicianBench rollout no
+  longer glues a new row onto a last `results.jsonl` line that has no newline.
+  Both rows on that line became unreadable, so the next resume ran those tasks
+  again. The unterminated line is now ended first. Files whose last line ends
+  in a newline are appended to exactly as before.
 
 ### Security
 - Prevent managed-identity credentials from being sent to non-Azure or
